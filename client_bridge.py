@@ -1,74 +1,62 @@
+import base64
+import json
 import os
 import socket
-import sys
 import threading
-from typing import Dict, List, Optional
+import time
+from typing import List, Optional
+
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from crypto_strategies import AesGcmCipher, KeyExchangeFactory, SymmetricCipher
+
 from protocol import recv_packet, send_packet
+from crypto_strategies import KeyExchangeFactory, ManualAesCtrCipher, SymmetricCipher
 
 
-class ConnectReq(BaseModel):
-    host: str = "127.0.0.1"
-    port: int = 5000
-    name: str = "Istemci1"
-    mode: str = "secure"
-    method: str = "KYBER"
-
-
-class TextReq(BaseModel):
-    text: str
-
-
-class PdfReq(BaseModel):
-    file_path: str
-
-
-class ClientSessionManager:
-    def __init__(self, cipher: SymmetricCipher):
-        self._cipher = cipher
+class BridgeClient:
+    def __init__(self):
         self._sock: Optional[socket.socket] = None
+        self._cipher: SymmetricCipher = ManualAesCtrCipher()
+        self._aes_key: bytes = b""
+        self.connected: bool = False
+        self.mode: str = "secure"
+        self.method: str = "ECDH"
+        self.name: str = "İstemci"
+        self.metrics: dict = {"gen_ms": 0.0, "exch_ms": 0.0, "packet_bytes": 0}
+        self.messages: List[dict] = []
         self._lock = threading.Lock()
-        self.connected = False
-        self.name = ""
-        self.mode = "insecure"
-        self.method = "NONE"
-        self._aes_key: Optional[bytes] = None
-        self._save_dir = "received_gui"
-        self._messages: List[Dict] = []
 
-    def connect(self, req: ConnectReq) -> Dict:
-        if self.connected:
-            self.disconnect()
-
-        self._save_dir = f"received_{req.name}"
-        os.makedirs(self._save_dir, exist_ok=True)
+    def connect(self, host: str, port: int, name: str, mode: str, method: str):
+        self.disconnect()
+        self.name = name
+        self.mode = mode
+        self.method = method if mode == "secure" else "NONE"
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.connect((req.host, req.port))
-        send_packet(sock, {"type": "register", "name": req.name, "mode": req.mode, "method": req.method})
-
-        aes_key = None
-        metrics = {"gen_ms": 0.0, "exch_ms": 0.0, "bytes": 0}
-        if req.mode == "secure":
-            strategy = KeyExchangeFactory.create(req.method)
-            aes_key, gen_ms, exch_ms, total_bytes = strategy.client_exchange(sock)
-            metrics = {"gen_ms": round(gen_ms, 3), "exch_ms": round(exch_ms, 3), "bytes": total_bytes}
-
+        sock.connect((host, port))
         self._sock = sock
+
+        send_packet(sock, {"type": "hello", "name": self.name, "mode": self.mode, "method": self.method})
+
+        if self.mode == "secure":
+            strategy = KeyExchangeFactory.create(self.method)
+            aes_key, gen_ms, exch_ms, total_bytes = strategy.client_exchange(sock)
+            self._aes_key = aes_key
+            self.metrics = {
+                "gen_ms": round(gen_ms, 2),
+                "exch_ms": round(exch_ms, 2),
+                "packet_bytes": total_bytes,
+            }
+        else:
+            self._aes_key = b""
+            self.metrics = {"gen_ms": 0.0, "exch_ms": 0.0, "packet_bytes": 64}
+
         self.connected = True
-        self.name = req.name
-        self.mode = req.mode
-        self.method = req.method
-        self._aes_key = aes_key
-
         threading.Thread(target=self._listen_loop, daemon=True).start()
-        return metrics
 
-    def disconnect(self) -> None:
+    def disconnect(self):
         self.connected = False
         if self._sock:
             try:
@@ -77,101 +65,156 @@ class ClientSessionManager:
                 pass
             self._sock = None
 
-    def send_text(self, text: str) -> None:
-        self._ensure_connected()
-        raw = text.encode("utf-8")
-        payload = self._cipher.encrypt(self._aes_key, raw) if self.mode == "secure" else raw
-        send_packet(self._sock, {"type": "text", "sender": self.name}, payload)
-        self._append_message(self.name, "text", text, mine=True)
-
-    def send_pdf(self, file_path: str) -> None:
-        self._ensure_connected()
-        if not os.path.exists(file_path):
-            raise FileNotFoundError("Dosya bulunamadı.")
-        with open(file_path, "rb") as f:
-            data = f.read()
-        filename = os.path.basename(file_path)
-        payload = self._cipher.encrypt(self._aes_key, data) if self.mode == "secure" else data
-        send_packet(self._sock, {"type": "pdf", "sender": self.name, "filename": filename}, payload)
-        self._append_message(self.name, "pdf", f"{filename} ({len(data)} byte) gönderildi", mine=True)
-
-    def get_snapshot(self) -> Dict:
-        with self._lock:
-            return {"connected": self.connected, "messages": list(self._messages)}
-
-    def _ensure_connected(self) -> None:
+    def send_text(self, content: str):
         if not self.connected or not self._sock:
-            raise RuntimeError("Bağlı değil.")
+            raise RuntimeError("Sunucuya bağlı değilsiniz.")
+        packet = {"type": "text", "sender": self.name, "content": content}
+        raw = json.dumps(packet).encode("utf-8")
+        payload = self._cipher.encrypt(self._aes_key, raw) if self.mode == "secure" else raw
+        send_packet(self._sock, {"type": "msg"}, payload)
+        self._append_msg(sender=self.name, content=content, is_me=True, msg_type="text")
 
-    def _append_message(self, sender: str, msg_type: str, content: str, mine: bool) -> None:
-        with self._lock:
-            self._messages.append({"sender": sender, "type": msg_type, "content": content, "mine": mine})
+    def send_pdf(self, filename: str, file_b64: str):
+        if not self.connected or not self._sock:
+            raise RuntimeError("Sunucuya bağlı değilsiniz.")
+        packet = {"type": "pdf", "sender": self.name, "filename": filename, "data": file_b64}
+        data = json.dumps(packet).encode("utf-8")
+        payload = self._cipher.encrypt(self._aes_key, data) if self.mode == "secure" else data
+        send_packet(self._sock, {"type": "msg"}, payload)
+        self._append_msg(
+            sender=self.name,
+            content=f"PDF Gönderildi: {filename}",
+            is_me=True,
+            msg_type="pdf",
+            filename=filename,
+            file_b64=file_b64,
+        )
 
-    def _listen_loop(self) -> None:
-        try:
-            while self.connected and self._sock:
+    def _listen_loop(self):
+        while self.connected and self._sock:
+            try:
                 header, payload = recv_packet(self._sock)
-                sender = header.get("sender", "Bilinmeyen")
-                msg_type = header.get("type")
+                if not header:
+                    break
                 plain = self._cipher.decrypt(self._aes_key, payload) if self.mode == "secure" else payload
+                obj = json.loads(plain.decode("utf-8"))
+                msg_type = obj.get("type", "text")
+                sender = obj.get("sender", "Karşı Taraf")
+                if msg_type == "pdf":
+                    self._append_msg(
+                        sender=sender,
+                        content=f"PDF Alındı: {obj.get('filename', 'belge.pdf')}",
+                        is_me=False,
+                        msg_type="pdf",
+                        filename=obj.get("filename"),
+                        file_b64=obj.get("data"),
+                    )
+                else:
+                    self._append_msg(sender=sender, content=obj.get("content", ""), is_me=False, msg_type="text")
+            except Exception:
+                break
+        self.connected = False
 
-                if msg_type == "text":
-                    self._append_message(sender, "text", plain.decode("utf-8", errors="replace"), mine=False)
-                elif msg_type == "pdf":
-                    filename = os.path.basename(header.get("filename", "dosya.pdf"))
-                    save_path = os.path.join(self._save_dir, filename)
-                    with open(save_path, "wb") as f:
-                        f.write(plain)
-                    self._append_message(sender, "pdf", f"{filename} ({len(plain)} byte) -> {save_path}", mine=False)
-        except Exception:
-            self.connected = False
+    def _append_msg(self, sender: str, content: str, is_me: bool, msg_type: str, filename: str = None, file_b64: str = None):
+        with self._lock:
+            self.messages.append({
+                "sender": sender,
+                "content": content,
+                "is_me": is_me,
+                "type": msg_type,
+                "filename": filename,
+                "file_b64": file_b64,
+                "pdf_b64": file_b64,
+                "file_base64": file_b64,
+                "data": file_b64,
+                "timestamp": time.strftime("%H:%M:%S"),
+            })
 
 
-app = FastAPI()
+bridge = BridgeClient()
+app = FastAPI(title="KTÜ Kripto İstemci Köprüsü")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-session = ClientSessionManager(cipher=AesGcmCipher())
+
+
+class ConnectReq(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = 5000
+    name: str = "PC İstemci"
+    mode: str = "secure"
+    method: str = "ECDH"
+
+
+class TextReq(BaseModel):
+    content: Optional[str] = None
+    text: Optional[str] = None
+    message: Optional[str] = None
 
 
 @app.post("/connect")
-def connect(req: ConnectReq):
+def api_connect(req: ConnectReq):
     try:
-        return {"status": "ok", "metrics": session.connect(req)}
+        bridge.connect(req.host, req.port, req.name, req.mode, req.method)
+        return {"status": "connected", "metrics": bridge.metrics}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/disconnect")
-def disconnect():
-    session.disconnect()
+def api_disconnect():
+    bridge.disconnect()
     return {"status": "disconnected"}
 
 
 @app.post("/send_text")
-def send_text(req: TextReq):
+@app.post("/send")
+def api_send(req: TextReq):
     try:
-        session.send_text(req.text)
+        msg = req.content or req.text or req.message
+        if not msg:
+            raise ValueError("Mesaj içeriği boş olamaz.")
+        bridge.send_text(msg)
         return {"status": "sent"}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.post("/send_pdf")
-def send_pdf(req: PdfReq):
+async def api_send_pdf(request: Request):
     try:
-        session.send_pdf(req.file_path)
+        body = await request.json()
+        fname = body.get("filename") or body.get("name") or body.get("file_name") or "belge.pdf"
+
+        b64_data = None
+        for key in ("file_b64", "pdf_b64", "data", "base64", "file_base64", "file_data", "content", "file", "b64"):
+            if body.get(key):
+                b64_data = body[key]
+                break
+
+        if not b64_data:
+            file_path = body.get("file_path") or body.get("path")
+            if file_path and os.path.exists(file_path):
+                fname = os.path.basename(file_path)
+                with open(file_path, "rb") as f:
+                    b64_data = base64.b64encode(f.read()).decode("utf-8")
+
+        if not b64_data:
+            raise ValueError(f"PDF verisi boş geldi. Gelen anahtarlar: {list(body.keys())}")
+
+        bridge.send_pdf(fname, b64_data)
         return {"status": "sent"}
-    except FileNotFoundError as e:
-        raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/messages")
-def get_messages():
-    return session.get_snapshot()
+def api_messages():
+    with bridge._lock:
+        return {
+            "connected": bridge.connected,
+            "metrics": bridge.metrics,
+            "messages": list(bridge.messages),
+        }
 
 
 if __name__ == "__main__":
-    api_port = int(sys.argv[1]) if len(sys.argv) > 1 else 8001
-    print(f"[*] OOP Flutter-Python Köprüsü çalışıyor: http://0.0.0.0:{api_port}")
-    uvicorn.run(app, host="0.0.0.0", port=api_port, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0", port=8001)

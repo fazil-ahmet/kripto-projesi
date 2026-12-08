@@ -128,6 +128,7 @@ if __name__ == "__main__":
     nonce = os.urandom(12)
     lib_gcm_ct = AESGCM(key).encrypt(nonce, plaintext, None)
 
+
     print("=== MANUEL AES-128 vs KÜTÜPHANELİ AES-128 KARŞILAŞTIRMASI ===")
     print(f"Girdi (16 byte)        : {plaintext.decode()}")
     print(f"Anahtar (16 byte)      : {key.decode()}\n")
@@ -136,3 +137,37 @@ if __name__ == "__main__":
     print(f"   -> ECB Eşleşmesi    : {'BİREBİR AYNI ✅' if manual_ct == lib_ecb_ct else 'FARKLI ❌'}\n")
     print(f"3) Kütüphane AES-CBC   : {lib_cbc_ct.hex()} ({len(lib_cbc_ct)} byte - PKCS7 padding + IV)")
     print(f"4) Kütüphane AES-GCM   : {lib_gcm_ct.hex()} ({len(lib_gcm_ct)} byte - Nonce + 16B Auth Tag)")
+
+
+    import os
+
+
+def aes128_ctr_encrypt(plaintext: bytes, key: bytes) -> bytes:
+    """Manuel AES-128 blok şifreleme kullanarak kütüphanesiz CTR şifreleme yapar."""
+    nonce = os.urandom(16)
+    nonce_int = int.from_bytes(nonce, "big")
+    out = bytearray(nonce)
+
+    for i in range(0, len(plaintext), 16):
+        counter_block = ((nonce_int + (i // 16)) & ((1 << 128) - 1)).to_bytes(16, "big")
+        keystream = aes128_encrypt_block(counter_block, key)
+        chunk = plaintext[i : i + 16]
+        out.extend(bytes(a ^ b for a, b in zip(chunk, keystream[: len(chunk)])))
+
+    return bytes(out)
+
+
+def aes128_ctr_decrypt(ciphertext: bytes, key: bytes) -> bytes:
+    """Manuel AES-128 CTR modunda şifrelenmiş veriyi çözer."""
+    nonce = ciphertext[:16]
+    data = ciphertext[16:]
+    nonce_int = int.from_bytes(nonce, "big")
+    out = bytearray()
+
+    for i in range(0, len(data), 16):
+        counter_block = ((nonce_int + (i // 16)) & ((1 << 128) - 1)).to_bytes(16, "big")
+        keystream = aes128_encrypt_block(counter_block, key)
+        chunk = data[i : i + 16]
+        out.extend(bytes(a ^ b for a, b in zip(chunk, keystream[: len(chunk)])))
+
+    return bytes(out)

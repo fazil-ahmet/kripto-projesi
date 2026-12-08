@@ -8,6 +8,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from kyber_py.ml_kem import ML_KEM_768
 from protocol import recv_packet, send_packet
+from aes_manual import aes128_ctr_decrypt, aes128_ctr_encrypt
+
 
 
 def derive_aes128_key(shared_secret: bytes) -> bytes:
@@ -127,3 +129,12 @@ class KeyExchangeFactory:
         if not strategy_cls:
             raise ValueError(f"Desteklenmeyen anahtar değişim yöntemi: {method}")
         return strategy_cls()
+
+class ManualAesCtrCipher(SymmetricCipher):
+    """Kütüphanesiz manuel AES-128 (CTR modu) simetrik şifreleme stratejisi."""
+
+    def encrypt(self, key: bytes, plaintext: bytes) -> bytes:
+        return aes128_ctr_encrypt(plaintext, key)
+
+    def decrypt(self, key: bytes, ciphertext: bytes) -> bytes:
+        return aes128_ctr_decrypt(ciphertext, key)    
