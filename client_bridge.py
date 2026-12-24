@@ -12,33 +12,41 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from protocol import recv_packet, send_packet
-from crypto_strategies import KeyExchangeFactory, ManualAesCtrCipher, SymmetricCipher
+from crypto_strategies import KeyExchangeFactory
+from aes_engine import encrypt_aes, decrypt_aes
 
 
 class BridgeClient:
     def __init__(self):
         self._sock: Optional[socket.socket] = None
-        self._cipher: SymmetricCipher = ManualAesCtrCipher()
         self._aes_key: bytes = b""
         self.connected: bool = False
         self.mode: str = "secure"
         self.method: str = "ECDH"
+        self.aes_mode: str = "manual"  # "manual" veya "library"
         self.name: str = "İstemci"
         self.metrics: dict = {"gen_ms": 0.0, "exch_ms": 0.0, "packet_bytes": 0}
         self.messages: List[dict] = []
         self._lock = threading.Lock()
 
-    def connect(self, host: str, port: int, name: str, mode: str, method: str):
+    def connect(self, host: str, port: int, name: str, mode: str, method: str, aes_mode: str = "manual"):
         self.disconnect()
         self.name = name
         self.mode = mode
         self.method = method if mode == "secure" else "NONE"
+        self.aes_mode = aes_mode if mode == "secure" else "manual"
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.connect((host, port))
         self._sock = sock
 
-        send_packet(sock, {"type": "hello", "name": self.name, "mode": self.mode, "method": self.method})
+        send_packet(sock, {
+            "type": "hello",
+            "name": self.name,
+            "mode": self.mode,
+            "method": self.method,
+            "aes_mode": self.aes_mode,
+        })
 
         if self.mode == "secure":
             strategy = KeyExchangeFactory.create(self.method)
@@ -70,7 +78,7 @@ class BridgeClient:
             raise RuntimeError("Sunucuya bağlı değilsiniz.")
         packet = {"type": "text", "sender": self.name, "content": content}
         raw = json.dumps(packet).encode("utf-8")
-        payload = self._cipher.encrypt(self._aes_key, raw) if self.mode == "secure" else raw
+        payload = encrypt_aes(self._aes_key, raw, self.aes_mode) if self.mode == "secure" else raw
         send_packet(self._sock, {"type": "msg"}, payload)
         self._append_msg(sender=self.name, content=content, is_me=True, msg_type="text")
 
@@ -79,7 +87,7 @@ class BridgeClient:
             raise RuntimeError("Sunucuya bağlı değilsiniz.")
         packet = {"type": "pdf", "sender": self.name, "filename": filename, "data": file_b64}
         data = json.dumps(packet).encode("utf-8")
-        payload = self._cipher.encrypt(self._aes_key, data) if self.mode == "secure" else data
+        payload = encrypt_aes(self._aes_key, data, self.aes_mode) if self.mode == "secure" else data
         send_packet(self._sock, {"type": "msg"}, payload)
         self._append_msg(
             sender=self.name,
@@ -96,7 +104,7 @@ class BridgeClient:
                 header, payload = recv_packet(self._sock)
                 if not header:
                     break
-                plain = self._cipher.decrypt(self._aes_key, payload) if self.mode == "secure" else payload
+                plain = decrypt_aes(self._aes_key, payload, self.aes_mode) if self.mode == "secure" else payload
                 obj = json.loads(plain.decode("utf-8"))
                 msg_type = obj.get("type", "text")
                 sender = obj.get("sender", "Karşı Taraf")
@@ -142,6 +150,7 @@ class ConnectReq(BaseModel):
     name: str = "PC İstemci"
     mode: str = "secure"
     method: str = "ECDH"
+    aes_mode: str = "manual"
 
 
 class TextReq(BaseModel):
@@ -153,8 +162,8 @@ class TextReq(BaseModel):
 @app.post("/connect")
 def api_connect(req: ConnectReq):
     try:
-        bridge.connect(req.host, req.port, req.name, req.mode, req.method)
-        return {"status": "connected", "metrics": bridge.metrics}
+        bridge.connect(req.host, req.port, req.name, req.mode, req.method, req.aes_mode)
+        return {"status": "connected", "metrics": bridge.metrics, "aes_mode": bridge.aes_mode}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -211,6 +220,7 @@ def api_messages():
     with bridge._lock:
         return {
             "connected": bridge.connected,
+            "aes_mode": bridge.aes_mode,
             "metrics": bridge.metrics,
             "messages": list(bridge.messages),
         }

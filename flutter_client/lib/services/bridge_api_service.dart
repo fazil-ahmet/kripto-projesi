@@ -10,6 +10,7 @@ abstract class IBridgeApiService {
     required String name,
     required String mode,
     required String method,
+    required String aesMode,
   });
   Future<void> disconnect(String baseUrl);
   Future<void> sendText(String baseUrl, String text);
@@ -27,6 +28,7 @@ class BridgeApiService implements IBridgeApiService {
     required String name,
     required String mode,
     required String method,
+    required String aesMode,
   }) async {
     final res = await http.post(
       Uri.parse('$baseUrl/connect'),
@@ -37,6 +39,7 @@ class BridgeApiService implements IBridgeApiService {
         'name': name,
         'mode': mode,
         'method': method,
+        'aes_mode': aesMode,
       }),
     );
     if (res.statusCode != 200) throw Exception(res.body);

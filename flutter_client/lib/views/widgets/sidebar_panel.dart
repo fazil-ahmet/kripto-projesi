@@ -72,8 +72,27 @@ class SidebarPanel extends StatelessWidget {
                 ? null
                 : (s) => vm.setMode(s.first),
           ),
-          const SizedBox(height: 12),
-          if (vm.mode == 'secure')
+          if (vm.mode == 'secure') ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: vm.aesMode,
+              decoration: const InputDecoration(
+                labelText: 'AES Motoru',
+                border: OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'manual',
+                  child: Text('Manuel AES-128 (Kütüphanesiz)'),
+                ),
+                DropdownMenuItem(
+                  value: 'library',
+                  child: Text('Kütüphaneli AES-128'),
+                ),
+              ],
+              onChanged: vm.isConnected ? null : (v) => vm.setAesMode(v!),
+            ),
+            const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               value: vm.method,
               decoration: const InputDecoration(
@@ -97,6 +116,7 @@ class SidebarPanel extends StatelessWidget {
               ],
               onChanged: vm.isConnected ? null : (v) => vm.setMethod(v!),
             ),
+          ],
           const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: vm.isLoading
@@ -115,7 +135,7 @@ class SidebarPanel extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Aktif: ${vm.method} + AES-128',
+                      'Aktif: ${vm.method} + ${vm.aesMode == 'manual' ? 'Manuel AES-128' : 'Kütüphaneli AES-128'}',
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,
                         color: Colors.tealAccent,

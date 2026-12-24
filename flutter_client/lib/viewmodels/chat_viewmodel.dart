@@ -15,6 +15,7 @@ class ChatViewModel extends ChangeNotifier {
   String host = '127.0.0.1';
   String clientName = 'Istemci1';
   String mode = 'secure';
+  String aesMode = 'manual'; // 'manual' veya 'library'
   String method = 'KYBER';
 
   bool isConnected = false;
@@ -31,6 +32,12 @@ class ChatViewModel extends ChangeNotifier {
   void setMode(String value) {
     if (isConnected) return;
     mode = value;
+    notifyListeners();
+  }
+
+  void setAesMode(String value) {
+    if (isConnected) return;
+    aesMode = value;
     notifyListeners();
   }
 
@@ -51,6 +58,7 @@ class ChatViewModel extends ChangeNotifier {
         name: clientName.trim(),
         mode: mode,
         method: method,
+        aesMode: aesMode,
       );
       isConnected = true;
       _startPolling();

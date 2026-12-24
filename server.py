@@ -16,7 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import dh, ec, padding, rsa
 from kyber_py.ml_kem import ML_KEM_768
 
 from protocol import recv_packet, send_packet
-from crypto_strategies import ManualAesCtrCipher, SymmetricCipher, derive_aes128_key
+from crypto_strategies import derive_aes128_key
+from aes_engine import encrypt_aes, decrypt_aes
 
 
 # --- OBSERVER PATTERN ---
@@ -38,6 +39,7 @@ class ConnectedClient:
     ip: str
     mode: str
     method: str
+    aes_mode: str
     session_key_hex: str
     gen_ms: float
     exch_ms: float
@@ -55,6 +57,8 @@ class PacketRelayEvent:
     outgoing_cipher_preview: str
     sender_method: str
     receiver_method: str
+    sender_aes_mode: str
+    receiver_aes_mode: str
 
 
 class ServerStateStore(IServerObserver):
@@ -95,7 +99,6 @@ class CryptoRelayServer:
         self.observer = observer
         self.host = host
         self.port = port
-        self.cipher: SymmetricCipher = ManualAesCtrCipher()
         self._sock: Optional[socket.socket] = None
         self._active_sockets: Dict[str, dict] = {}
         self._lock = threading.Lock()
@@ -213,6 +216,7 @@ class CryptoRelayServer:
             name = hello.get("name", client_id)
             mode = hello.get("mode", "secure")
             method = hello.get("method", "NONE")
+            aes_mode = hello.get("aes_mode", "manual")  # "manual" veya "library"
 
             session_key = b""
             gen_ms, exch_ms = 0.0, 0.0
@@ -226,6 +230,7 @@ class CryptoRelayServer:
                     "name": name,
                     "mode": mode,
                     "method": method if mode == "secure" else "PLAINTEXT",
+                    "aes_mode": aes_mode if mode == "secure" else "NONE",
                     "key": session_key,
                 }
 
@@ -235,6 +240,7 @@ class CryptoRelayServer:
                 ip=addr[0],
                 mode=mode,
                 method=method if mode == "secure" else "PLAINTEXT",
+                aes_mode=aes_mode if mode == "secure" else "NONE",
                 session_key_hex=session_key.hex().upper() if session_key else "YOK (GÜVENSİZ)",
                 gen_ms=gen_ms,
                 exch_ms=exch_ms,
@@ -266,10 +272,10 @@ class CryptoRelayServer:
         if not sender_info:
             return
 
-        # 1. Gelen paketi çöz (Decrypt)
+        # 1. Gelen paketi gönderenin seçtiği AES motoruyla çöz (Decrypt)
         if sender_info["mode"] == "secure":
             incoming_preview = raw_frame[:24].hex().upper() + "..."
-            plain_bytes = self.cipher.decrypt(sender_info["key"], raw_frame)
+            plain_bytes = decrypt_aes(sender_info["key"], raw_frame, sender_info["aes_mode"])
         else:
             incoming_preview = raw_frame[:40].decode("utf-8", errors="ignore")
             plain_bytes = raw_frame
@@ -293,13 +299,15 @@ class CryptoRelayServer:
                 outgoing_cipher_preview="-",
                 sender_method=sender_info["method"],
                 receiver_method="-",
+                sender_aes_mode=sender_info["aes_mode"],
+                receiver_aes_mode="-",
             )))
             return
 
-        # 2. Hedef istemcilerin kendi anahtarlarıyla yeniden şifrele (Re-encrypt)
+        # 2. Hedef istemcilerin kendi anahtarları ve AES motorlarıyla yeniden şifrele (Re-encrypt)
         for _, target_info in targets:
             if target_info["mode"] == "secure":
-                out_frame = self.cipher.encrypt(target_info["key"], plain_bytes)
+                out_frame = encrypt_aes(target_info["key"], plain_bytes, target_info["aes_mode"])
                 outgoing_preview = out_frame[:24].hex().upper() + "..."
             else:
                 out_frame = plain_bytes
@@ -320,6 +328,8 @@ class CryptoRelayServer:
                 outgoing_cipher_preview=outgoing_preview,
                 sender_method=sender_info["method"],
                 receiver_method=target_info["method"],
+                sender_aes_mode=sender_info["aes_mode"],
+                receiver_aes_mode=target_info["aes_mode"],
             )))
 
 
