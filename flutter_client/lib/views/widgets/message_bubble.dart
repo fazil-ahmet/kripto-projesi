@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:open_filex/open_filex.dart';
+import 'package:path_provider/path_provider.dart';
 import '../../models/chat_message.dart';
 
 class MessageBubble extends StatelessWidget {
@@ -25,13 +27,22 @@ class MessageBubble extends StatelessWidget {
       final safeName = rawName.toLowerCase().endsWith('.pdf')
           ? rawName
           : '$rawName.pdf';
+
+      final tempDir = await getTemporaryDirectory();
       final filePath =
-          '${Directory.systemTemp.path}${Platform.pathSeparator}kripto_$safeName';
+          '${tempDir.path}${Platform.pathSeparator}kripto_$safeName';
 
       final file = File(filePath);
       await file.writeAsBytes(bytes, flush: true);
 
-      if (Platform.isWindows) {
+      if (Platform.isAndroid || Platform.isIOS) {
+        final result = await OpenFilex.open(file.path);
+        if (result.type != ResultType.done && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('PDF açılamadı: ${result.message}')),
+          );
+        }
+      } else if (Platform.isWindows) {
         await Process.run('cmd', ['/c', 'start', '', file.path]);
       } else if (Platform.isMacOS) {
         await Process.run('open', [file.path]);

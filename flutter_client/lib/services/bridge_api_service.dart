@@ -14,7 +14,7 @@ abstract class IBridgeApiService {
   });
   Future<void> disconnect(String baseUrl);
   Future<void> sendText(String baseUrl, String text);
-  Future<void> sendPdf(String baseUrl, String filePath);
+  Future<void> sendPdf(String baseUrl, String filename, String fileB64);
   Future<({bool connected, List<ChatMessage> messages})> fetchMessages(
     String baseUrl,
   );
@@ -63,11 +63,15 @@ class BridgeApiService implements IBridgeApiService {
   }
 
   @override
-  Future<void> sendPdf(String baseUrl, String filePath) async {
+  Future<void> sendPdf(
+    String baseUrl,
+    String filename,
+    String fileB64,
+  ) async {
     final res = await http.post(
       Uri.parse('$baseUrl/send_pdf'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'file_path': filePath}),
+      body: jsonEncode({'filename': filename, 'file_b64': fileB64}),
     );
     if (res.statusCode != 200) throw Exception(res.body);
   }

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import '../models/chat_message.dart';
@@ -98,8 +100,12 @@ class ChatViewModel extends ChangeNotifier {
       allowedExtensions: ['pdf'],
     );
     if (result.isEmpty || result.first.path == null) return;
+
+    final file = result.first;
     try {
-      await _apiService.sendPdf(_baseUrl, result.first.path!);
+      final bytes = await File(file.path!).readAsBytes();
+      final fileB64 = base64Encode(bytes);
+      await _apiService.sendPdf(_baseUrl, file.name, fileB64);
     } catch (e) {
       errorMessage = 'PDF gönderilemedi: $e';
       notifyListeners();
